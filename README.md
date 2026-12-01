@@ -8,6 +8,7 @@ Live at **[rajaashok.github.io](https://rajaashok.github.io)**
 
 | Post | URL | Published |
 |---|---|---|
+| LLM Inference at Scale, Walked Through | [/llm-inference-at-scale](https://rajaashok.github.io/llm-inference-at-scale) | November 2026 |
 | Claude Code, Decoded: The Project Structure in 15 Seconds | [/claude-code-project-structure](https://rajaashok.github.io/claude-code-project-structure) | July 2026 |
 | The Master System Design Template | [/master-system-design-template](https://rajaashok.github.io/master-system-design-template) | July 2026 |
 | Proxy Servers: Two Roles and Three Modes | [/proxy-servers-two-roles-three-modes](https://rajaashok.github.io/proxy-servers-two-roles-three-modes) | July 2026 |
@@ -27,6 +28,7 @@ Plain HTML with zero build step. Long-form posts remain self-contained; the two 
 
 ```
 index.html                             → home / project and post index
+llm-inference-at-scale.html            → LLM inference at scale interview walkthrough (memory math, KV cache, autoscaling, cost)
 claude-code-project-structure.html     → Claude Code repo structure visual guide
 proxy-servers-two-roles-three-modes.html → forward vs reverse roles, three operating modes, and proxy vs VPN
 ai-chat-system-design.html             → AI chat request, inference, streaming, and operations architecture
@@ -44,6 +46,8 @@ assets/proxy-types-reel.mp4            → the five proxies (roles + modes) reel
 assets/proxy-*-final.png               → poster frames for the proxy reels
 assets/claude-code-project-structure-dark-reel.mp4 → 15-second Claude Code project structure reel
 assets/claude-code-project-structure-final.png     → final frame for the Claude Code structure reel
+assets/llm-inference-at-scale-reel.mp4 → 30-second hand-drawn (Excalidraw-style) inference whiteboard reel
+assets/llm-inference-at-scale-final.png → lossless 1080 x 1920 final whiteboard frame
 assets/ai-chat-system-design-reel.mp4  → 8-second AI chat data-flow reel
 assets/ai-chat-system-design-final.png → lossless 1080 x 1920 portrait frame
 assets/ai-chat-system-design-storyboard.png → four-phase architecture storyboard

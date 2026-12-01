@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LLM Inference at Scale: The System Design Interview, Walked Through | Raja Ashok</title>
+  <meta name="description" content="A detailed walkthrough of the 'design LLM inference at scale' interview question: TTFT vs ITL, GPU memory math, KV cache, PagedAttention, continuous batching, model routing, queue-depth autoscaling, and cost per request.">
+  <meta property="og:title" content="LLM Inference at Scale, Walked Through">
+  <meta property="og:description" content="Serving a 70B model to 10M requests a day: the memory math, the two latencies, the KV-cache tricks, and why you autoscale on queue depth.">
+  <meta property="og:image" content="https://rajaashok.github.io/assets/llm-inference-at-scale-final.png">
+  <meta property="og:url" content="https://rajaashok.github.io/llm-inference-at-scale">
+  <meta property="og:type" content="article">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://rajaashok.github.io/llm-inference-at-scale">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231c261f'/%3E%3Cpath d='M4 4h8v2H6v2h5v2H6v2H4z' fill='%23f4ebdc'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/roadmap-project.css">
+  <style>
+    .scope-note {
+      margin: 28px 0 0;
+      border-left: 5px solid var(--teal);
+      padding: 16px 20px;
+      background: rgba(255, 250, 241, 0.72);
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .prose { max-width: 760px; }
+    .prose p { margin: 16px 0 0; font-size: 18px; }
+    .prose p strong { color: var(--ink); }
+    blockquote {
+      max-width: 760px;
+      margin: 34px 0 0;
+      border-left: 4px solid var(--orange);
+      padding: 6px 0 6px 26px;
+      color: var(--ink);
+      font-family: "Playfair Display", serif;
+      font-size: 27px;
+      font-style: italic;
+      line-height: 1.4;
+    }
+    .scenario {
+      max-width: 760px;
+      margin: 30px 0 0;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 20px 24px;
+      background: var(--paper);
+    }
+    .scenario .tag {
+      margin-bottom: 8px;
+      color: var(--orange);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+    .scenario p { margin: 0; font-size: 16.5px; }
+    .figure {
+      max-width: 860px;
+      margin: 34px 0 0;
+      border-radius: 12px;
+      padding: 22px 22px 14px;
+      background: var(--paper);
+      box-shadow: 0 8px 26px rgba(69, 54, 36, 0.06);
+    }
+    .figure svg { display: block; width: 100%; height: auto; }
+    .figure figcaption {
+      margin-top: 10px;
+      color: var(--faint);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+    }
+    .spec-table-wrap { margin-top: 28px; overflow-x: auto; border-top: 3px solid var(--ink); }
+    .spec-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 15px; }
+    .spec-table th, .spec-table td { padding: 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .spec-table th { color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: 11px; text-transform: uppercase; }
+    .spec-table td:first-child { color: var(--ink); font-weight: 700; }
+    .spec-table td.weak { color: var(--faint); }
+    .contract {
+      margin: 28px 0 0;
+      border: 1px solid #2d3531;
+      border-radius: 7px;
+      padding: 22px;
+      overflow-x: auto;
+      background: #101311;
+      color: #d8dfdb;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 13.5px;
+      line-height: 1.75;
+      white-space: pre;
+    }
+    .contract .c { color: #8fa596; }
+    .contract .h { color: #f0a56f; }
+    .sequence { margin: 30px 0 0; padding: 0; list-style: none; border-top: 3px solid var(--ink); counter-reset: flow; }
+    .sequence li {
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr);
+      gap: 20px;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+      counter-increment: flow;
+    }
+    .sequence li::before {
+      content: counter(flow, decimal-leading-zero);
+      color: var(--orange);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 19px;
+      font-weight: 700;
+    }
+    .sequence strong { color: var(--ink); }
+    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 30px; }
+    .compare > div { border-radius: 10px; padding: 22px 24px; background: var(--paper); border-top: 5px solid var(--faint); }
+    .compare > div.good { border-top-color: var(--teal); }
+    .compare h3 { margin-bottom: 10px; }
+    .compare p { margin: 8px 0 0; font-size: 15.5px; }
+    .credit { margin-top: 26px; color: var(--faint); font-size: 14px; }
+    .credit a { color: var(--orange); }
+    @media (max-width: 720px) {
+      .compare { grid-template-columns: 1fr; }
+      blockquote { font-size: 22px; }
+      .contract { padding: 16px; font-size: 11.5px; }
+      .sequence li { grid-template-columns: 42px minmax(0, 1fr); gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="shell sitebar">
+    <a class="brand" href="/"><span>HackProduct</span> &middot; The Notebook</a>
+    <a class="back" href="/">Back to all projects</a>
+  </header>
+
+  <section class="shell hero">
+    <p class="eyebrow">AI Engineering &middot; System Design &middot; Interview Prep</p>
+    <h1>LLM Inference at Scale, Walked Through</h1>
+    <p class="dek">The interviewer leans back and says: "Ten million requests a day. You're self-hosting a 70B model. Users are chatting, so it has to feel instant. Design it." Most people start drawing a load balancer. The people who get the offer start with a calculator.</p>
+    <div class="meta">
+      <span>November 2026</span>
+      <span>Interview walkthrough</span>
+      <span>30 second hand-drawn visual</span>
+      <span>~14 min read</span>
+    </div>
+    <p class="scope-note"><strong>Where this comes from:</strong> the numbers and the architecture follow the MIT-licensed worked answer in Landed's <a href="https://github.com/landedjobs/awesome-ai-engineer-interview/blob/main/answers/llm-inference-at-scale.md">awesome-ai-engineer-interview</a> repo. I've rewritten it as a narrative, added the reasoning behind each number, and turned the design into the whiteboard animation below. The figures are planning numbers for an interview, not a benchmark of your hardware.</p>
+  </section>
+
+  <section class="media-band" aria-label="LLM inference at scale media">
+    <div class="shell media-grid">
+      <div class="media-panel">
+        <h2>Watch the board draw itself</h2>
+        <p>Six steps, top to bottom: the front door, admission and routing, the memory question, the KV-cache tricks, autoscaling, and the token stream. Red notes are the numbers you should say out loud.</p>
+        <video controls playsinline autoplay muted loop preload="metadata" poster="/assets/llm-inference-at-scale-final.png">
+          <source src="/assets/llm-inference-at-scale-reel.mp4" type="video/mp4">
+          Your browser does not support embedded video.
+        </video>
+        <div class="asset-actions">
+          <a class="asset-link" href="/assets/llm-inference-at-scale-reel.mp4">MP4 file</a>
+        </div>
+        <div class="asset-meta">H.264 &middot; 1080 x 1920 &middot; 30 seconds &middot; stereo AAC</div>
+      </div>
+      <div class="media-panel">
+        <h2>The finished whiteboard</h2>
+        <p>The final frame is the whole answer on one page: the request path, the GPU pool, the autoscaler, the two latency targets, and the four things a strong answer always covers.</p>
+        <a href="/assets/llm-inference-at-scale-final.png" aria-label="Open the full LLM inference at scale whiteboard">
+          <img class="final-frame" src="/assets/llm-inference-at-scale-final.png" width="1080" height="1920" alt="Hand-drawn system design: client, API gateway, admission queue, model router, vLLM replica pool with H100 GPUs and KV-cache techniques, queue-depth autoscaler, and a token stream with TTFT and ITL targets">
+        </a>
+        <div class="asset-actions">
+          <a class="asset-link" href="/assets/llm-inference-at-scale-final.png">Portrait PNG</a>
+        </div>
+        <div class="asset-meta">Lossless PNG &middot; complete architecture &middot; no crop</div>
+      </div>
+    </div>
+  </section>
+
+  <main class="shell">
+    <section class="section intro-grid">
+      <div>
+        <p class="label">The core idea</p>
+        <h2>It looks like a latency problem. It's a GPU bill.</h2>
+        <p class="lead">The source answer opens with a line I keep coming back to: self-hosted inference is a GPU-economics problem wearing a latency mask.</p>
+        <div class="prose">
+          <p>Here's what that means in practice. Every latency target you promise gets paid for in GPUs, and GPUs are the most expensive line in the system by a wide margin. Make p99 a little faster and you might need twice the fleet. So the real question isn't "how do I make it fast?" It's <strong>"how fast does it need to be, and what's the cheapest machine that gets me there?"</strong></p>
+          <p>That reframe changes the order of your answer. You lock the numbers first, do the memory math second, and draw boxes third. More on that in a second.</p>
+        </div>
+      </div>
+      <dl class="facts">
+        <div><dt>Traffic</dt><dd>10M req/day</dd></div>
+        <div><dt>Average / peak</dt><dd>~116 / ~350 QPS</dd></div>
+        <div><dt>Typical request</dt><dd>2k in / 300 out</dd></div>
+        <div><dt>Model</dt><dd>Self-hosted 70B</dd></div>
+        <div><dt>First token (p99)</dt><dd>&le; 300 ms</dd></div>
+        <div><dt>Between tokens (p99)</dt><dd>&le; 50 ms</dd></div>
+      </dl>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 1 &middot; Framing</p>
+      <h2>There are two latencies, and they have nothing in common</h2>
+      <div class="prose">
+        <p>Think about a restaurant. There's the wait until your first dish lands, and then there's the rhythm of everything after it. A slow first dish means the kitchen was backed up or the order was huge. Slow dishes after that mean the waiter is making one trip per plate. Different problems, different fixes.</p>
+        <p>LLM chat works the same way. <strong>Time to first token (TTFT)</strong> is the wait before anything appears. That's the <em>prefill</em> phase: the model reads your whole 2,000-token prompt at once, and it's limited by raw compute. <strong>Inter-token latency (ITL)</strong> is the gap between words once the answer is flowing. That's the <em>decode</em> phase: one token at a time, and each step has to read the KV cache from GPU memory. It's limited by memory bandwidth, not compute.</p>
+        <p>The answer sets two separate targets: TTFT p99 at or under 300 ms, and ITL p99 at or under 50 ms. Saying "it'll respond fast" as one number is the most common mistake in this interview, and the easiest way to sound junior.</p>
+      </div>
+
+      <figure class="figure">
+        <svg viewBox="0 0 820 230" role="img" aria-label="Timeline: a 300 millisecond time-to-first-token budget split into queue, prefill and network, followed by tokens arriving every 50 milliseconds">
+          <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1c261f"/></marker></defs>
+          <line x1="30" y1="128" x2="796" y2="128" stroke="#1c261f" stroke-width="2" marker-end="url(#ah)"/>
+          <text x="30" y="160" font-family="JetBrains Mono" font-size="12" fill="#788178">request</text>
+          <rect x="40" y="96" width="34" height="32" rx="4" fill="#d9cdbb"/>
+          <rect x="74" y="96" width="246" height="32" rx="4" fill="#c8612c"/>
+          <rect x="320" y="96" width="68" height="32" rx="4" fill="#e9b48f"/>
+          <text x="57" y="88" text-anchor="middle" font-family="JetBrains Mono" font-size="11" fill="#526054">20ms</text>
+          <text x="197" y="117" text-anchor="middle" font-family="Inter" font-weight="700" font-size="14" fill="#fffaf1">prefill · 220 ms · compute-bound</text>
+          <text x="354" y="88" text-anchor="middle" font-family="JetBrains Mono" font-size="11" fill="#526054">60ms net</text>
+          <path d="M40 62 L40 52 L388 52 L388 62" fill="none" stroke="#c8612c" stroke-width="2"/>
+          <text x="214" y="42" text-anchor="middle" font-family="Inter" font-weight="800" font-size="15" fill="#c8612c">TTFT p99 ≤ 300 ms</text>
+          <g font-family="JetBrains Mono" font-size="12" fill="#1c261f">
+            <rect x="396" y="102" width="54" height="22" rx="5" fill="#fffaf1" stroke="#1c261f"/><text x="423" y="118" text-anchor="middle">Your</text>
+            <rect x="470" y="102" width="62" height="22" rx="5" fill="#fffaf1" stroke="#1c261f"/><text x="501" y="118" text-anchor="middle">refund</text>
+            <rect x="552" y="102" width="56" height="22" rx="5" fill="#fffaf1" stroke="#1c261f"/><text x="580" y="118" text-anchor="middle">ships</text>
+            <rect x="628" y="102" width="62" height="22" rx="5" fill="#fffaf1" stroke="#1c261f"/><text x="659" y="118" text-anchor="middle">Friday</text>
+            <rect x="710" y="102" width="22" height="22" rx="5" fill="#fffaf1" stroke="#1c261f"/><text x="721" y="118" text-anchor="middle">.</text>
+          </g>
+          <path d="M450 150 L450 160 L470 160 L470 150" fill="none" stroke="#159d76" stroke-width="2"/>
+          <text x="560" y="186" text-anchor="middle" font-family="Inter" font-weight="800" font-size="15" fill="#159d76">ITL p99 ≤ 50 ms per token · decode · bandwidth-bound</text>
+        </svg>
+        <figcaption>The first-token budget from the worked answer: 20 ms admission + 220 ms prefill + 60 ms network. After that, every token is a race against memory bandwidth.</figcaption>
+      </figure>
+
+      <div class="callout">
+        <strong>Why a bigger GPU won't fix "laggy after the first word"</strong>
+        <p>A faster chip helps prefill and lets you run more requests at once. But each decode step still has to read the KV cache, and that read takes as long as the memory bandwidth allows. If ITL is the problem, you shrink what has to be read: quantize, use a smaller model, use grouped-query attention, or try speculative decoding. More replicas won't help here.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 2 &middot; Memory math</p>
+      <h2>Do the arithmetic out loud before you draw a single box</h2>
+      <div class="prose">
+        <p>This is the moment that separates people who've run models from people who've read about them. Take the parameter count, multiply by bytes per parameter, and see whether it even fits.</p>
+      </div>
+
+      <figure class="figure">
+        <svg viewBox="0 0 820 220" role="img" aria-label="Bar chart: 70B weights at FP16 is 140 GB, above the 80 GB H100 line; Int8 or FP8 is 70 GB; Int4 AWQ is 35 GB">
+          <g font-family="Inter" font-size="14">
+            <text x="20" y="52" font-weight="700" fill="#1c261f">FP16</text>
+            <rect x="110" y="34" width="560" height="28" rx="5" fill="#e07a5f"/>
+            <text x="682" y="53" font-weight="800" fill="#b8432a">140 GB ✗</text>
+            <text x="20" y="112" font-weight="700" fill="#1c261f">Int8 / FP8</text>
+            <rect x="110" y="94" width="280" height="28" rx="5" fill="#e9b48f"/>
+            <text x="444" y="113" font-weight="800" fill="#1c261f">70 GB, tight KV room</text>
+            <text x="20" y="172" font-weight="700" fill="#1c261f">Int4 AWQ</text>
+            <rect x="110" y="154" width="140" height="28" rx="5" fill="#8fcfb6"/>
+            <text x="262" y="173" font-weight="800" fill="#159d76">35 GB, big KV budget</text>
+          </g>
+          <line x1="430" y1="18" x2="430" y2="200" stroke="#1c261f" stroke-width="2" stroke-dasharray="6 6"/>
+          <text x="436" y="210" font-family="JetBrains Mono" font-size="12" fill="#1c261f">one H100 = 80 GB</text>
+        </svg>
+        <figcaption>70B parameters × bytes per parameter. Whatever is left under the 80 GB line becomes your KV cache, which sets how many users you can serve at once.</figcaption>
+      </figure>
+
+      <div class="prose">
+        <p>At FP16 the weights alone are 140 GB, which doesn't fit on an 80 GB H100. At 8 bits it's 70 GB, which fits with very little left over. At 4 bits (AWQ) it's 35 GB, with plenty of room. The answer's default is <strong>FP8 on H100</strong>, because Hopper tensor cores support it natively. It cites roughly zero perplexity loss, about 33% more tokens per second, and about 24% lower cost per million tokens. Int4 AWQ is the choice when you need the model on a single GPU. If neither works, you split the model across two H100s connected by NVLink (tensor parallelism).</p>
+        <p>How low can you go? The quality numbers in the answer are worth memorizing. FP8 on Mistral-7B is roughly free. Int4 GPTQ on a 175B model costs about +0.15 perplexity, and int3 jumps to +0.54. So int4 is the quality floor, and int3 is a last resort for squeezing onto one card.</p>
+      </div>
+
+      <div class="contract"><span class="c"># the weights</span>
+70B × 2 bytes (FP16)   = <span class="h">140 GB</span>   won't fit one 80 GB H100
+70B × 1 byte  (int8)   = <span class="h">70 GB</span>    fits, tight KV headroom
+70B × 0.5 byte (int4)  = <span class="h">35 GB</span>    comfortable
+
+<span class="c"># the part people forget: KV cache, per request</span>
+KV = 2 × layers × kv_heads × head_dim × seq_len × batch × bytes
+
+<span class="c"># example from the answer: a 13B model</span>
+~1 MB of KV per token → a 40 GB A100 holds ~14k tokens after weights
+                      → about 7 concurrent 2k-token requests</div>
+
+      <div class="scenario">
+        <div class="tag">Real scenario · the OOM that makes no sense</div>
+        <p>Your cluster starts rejecting requests with out-of-memory errors, but <code>nvidia-smi</code> shows gigabytes free. The cause is <strong>KV-cache fragmentation</strong>: the engine reserved a contiguous max-length block for every request, and those reservations leave unusable gaps. Buying more GPUs is the wrong fix. Paged KV memory is the right one.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 3 &middot; The request path</p>
+      <h2>Seven boxes, each with one job</h2>
+      <p class="lead">This is the path drawn in the animation. It's deliberately small: every box exists because it protects the GPU pool or lowers the cost of a token.</p>
+      <ol class="sequence">
+        <li><div><strong>Client, streaming.</strong> The app opens a streaming connection so tokens can render as they arrive. Everything downstream is built around getting that first token out fast.</div></li>
+        <li><div><strong>API gateway with rate limits and a cost meter.</strong> The service is multi-tenant, so every API key gets a rate limit and every request is tagged with who pays for it. That's what lets you catch a runaway client before the invoice does.</div></li>
+        <li><div><strong>Admission control and a queue.</strong> This is the bouncer. It caps concurrency below the point where the KV cache would overflow, and queues the rest. A short queue is healthy. An unbounded queue just moves the timeout somewhere harder to debug.</div></li>
+        <li><div><strong>Model router: a cheap 8B or the 70B.</strong> Easy questions go to a small model and hard ones to the big one. It's the single biggest cost lever in the design (more below).</div></li>
+        <li><div><strong>The vLLM replica pool.</strong> These are the GPUs running the serving engine. This is where continuous batching, paged KV memory, prefix caching and speculative decoding live.</div></li>
+        <li><div><strong>Token stream out.</strong> Tokens flow back through the same connection. Output guardrails for toxicity and PII run on the stream as a stage of about 30 ms.</div></li>
+        <li><div><strong>Autoscaler, off to the side.</strong> It watches queue depth with a target of 3 to 5, and adds or removes replicas. Notice it isn't watching GPU utilization. That choice is its own section.</div></li>
+      </ol>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 4 &middot; The serving engine</p>
+      <h2>Make every gigabyte of KV cache count</h2>
+      <div class="prose">
+        <p>The baseline is the simplest possible server: Hugging Face <code>generate()</code> with request-level batching. It works, and it's the bar to beat. According to the answer, the real design ends up <strong>8 to 23 times faster</strong>. Almost all of that gap comes from memory management, not model math.</p>
+      </div>
+      <div class="spec-table-wrap">
+        <table class="spec-table">
+          <thead><tr><th>Technique</th><th>What it does</th><th>The number to say</th></tr></thead>
+          <tbody>
+            <tr><td>PagedAttention</td><td>Stores the KV cache in small fixed-size pages, like an operating system's virtual memory, instead of one giant reservation per request.</td><td>KV waste drops from 60–80% to under 4%, with 16-token pages.</td></tr>
+            <tr><td>Continuous batching</td><td>Reschedules the batch after every forward pass, so a finished request frees its slot immediately instead of waiting for the slowest one.</td><td>About 23× throughput over naive serving (Anyscale, Llama-13B).</td></tr>
+            <tr><td>Prefix caching</td><td>Reuses the KV for a shared prompt prefix, like the same 2k-token RAG context or system prompt, across requests.</td><td>Worth it above about 5% prefix overlap; RadixAttention hit rates of 52–99%.</td></tr>
+            <tr><td>GQA / MQA</td><td>Fewer key/value heads means a proportionally smaller KV cache per token.</td><td>Smaller cache, so more users per GPU and lower ITL.</td></tr>
+            <tr><td>Speculative decoding</td><td>A small draft model guesses several tokens and the big model verifies them in one pass.</td><td>Speedup ≈ K × α, so 2–3×, but only at batch sizes of 8 or below.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose">
+        <p>That last row has a trap. Speculative decoding is a latency trick for quiet periods. Once the batch is full, the GPU is already busy and the speedup disappears. Use it on the low-concurrency path, not as a throughput strategy.</p>
+        <p>Prefix caching deserves its own sentence too. The answer cites steady-state GPU utilization dropping from about 70% to about 25% once prefixes are cached. That means one node can serve 2–3× the volume, roughly halving the amortized cost per thousand tokens.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 5 &middot; Routing</p>
+      <h2>The cheapest token is the one the 70B never sees</h2>
+      <div class="prose">
+        <p>Not every question needs the big model. "What's your refund window?" doesn't need 70 billion parameters. "Compare these three contracts and flag the risky clauses" probably does. A <strong>mixture-of-models router</strong> sends the easy traffic to a cheap 8B model and saves the 70B for the hard tail.</p>
+        <p>The tradeoff is honest and measurable. A router that always picks the cheap model is wrong 5–10% of the time. One that always picks the smart model costs 3–10× more. The fix is to log the router's <em>decisions</em> separately from the <em>outcomes</em>, so you can tell a bad route apart from a bad answer.</p>
+      </div>
+      <blockquote>Scaling adds more GPUs. Routing means you need fewer of them.</blockquote>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 6 &middot; Autoscaling</p>
+      <h2>Scale on queue depth, never on GPU utilization</h2>
+      <div class="prose">
+        <p>This is the trap that catches people who've run normal web services. CPU utilization works fine as a scaling signal for a stateless API. On an inference server it lies to you, in two ways.</p>
+        <p>GPU <strong>memory</strong> is useless because vLLM pre-allocates the KV cache up front. Memory usage only ever goes up, so it can't tell you when to scale down. GPU <strong>utilization</strong> measures how often the chip was active, not how much work it did, so a GPU can look busy while serving a fraction of what it could. The honest signal is <strong>queue depth tied to a latency target</strong>. The answer targets 3–5 waiting requests per replica.</p>
+        <p>Then there's cold start, the hard floor nobody mentions. Loading 70B weights and warming up a replica takes tens of seconds. Serverless GPUs have been measured at 460 seconds. Autoscalers like HPA or KEDA check every 15–60 seconds, and pods need 10–90 seconds to become ready. You cannot scale from zero inside a one-minute traffic spike.</p>
+      </div>
+      <div class="compare">
+        <div>
+          <h3>Reactive only</h3>
+          <p>Waits for the queue to grow, then asks for a GPU that takes minutes to arrive. The spike is over, and so is your p99, before the new replica serves a single token.</p>
+        </div>
+        <div class="good">
+          <h3>Warm buffer + reactive</h3>
+          <p>Keeps a minimum number of replicas sized to the daily traffic pattern, adds reactive capacity on top, and caches model weights so new replicas don't each download 70B. On a 10× spike it routes overflow to the cheaper model instead of timing out.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Stage 7 &middot; Cost</p>
+      <h2>Finish with dollars per request</h2>
+      <div class="prose">
+        <p>Strong candidates close the loop with a back-of-envelope bill. It takes thirty seconds, and it's the clearest signal that you've actually run this in production.</p>
+      </div>
+      <div class="contract">H100 on-demand      ~$3.15 / hour      → <span class="h">$75.6 per GPU per day</span>
+6 H100 for peak     with headroom      → <span class="h">~$453 / day ≈ $13.6k / month</span>
+10M requests / day  ~1 GPU-second each → <span class="h">~$0.001 per request</span>
+
+<span class="c"># the pricing asymmetry to remember</span>
+output tokens cost ~3–5× input tokens
+cheapest call = big cached prompt + short answer</div>
+      <div class="prose">
+        <p>Then say what you'd watch: TTFT and ITL percentiles per model, queue depth, KV-cache utilization, tokens per second, GPU duty cycle, cache-hit rate, and dollars per thousand requests. One detail stands out: <strong>alert on cost-per-request drift, not just errors</strong>. A silent bug that doubles output length won't throw a single exception. It'll just show up on the invoice.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Guardrails &amp; failure modes</p>
+      <h2>What breaks, and what you do about it</h2>
+      <div class="spec-table-wrap">
+        <table class="spec-table">
+          <thead><tr><th>Failure</th><th>What it looks like</th><th>The fix</th></tr></thead>
+          <tbody>
+            <tr><td>OOM with free memory</td><td>Requests rejected while the GPU shows free gigabytes.</td><td>Paged KV memory. Fragmentation is a layout problem, not a capacity problem.</td></tr>
+            <tr><td>Wrong scaling signal</td><td>Fleet never scales down, or scales up while users wait.</td><td>Scale on queue depth against a latency target.</td></tr>
+            <tr><td>Cold-start spike</td><td>p99 explodes during a burst; new replicas arrive after it's over.</td><td>Minimum warm replicas, predictive baseline, cached weights.</td></tr>
+            <tr><td>Runaway cost bug</td><td>No errors, but the bill jumps.</td><td>Per-key budget caps and per-request token logging.</td></tr>
+            <tr><td>10× traffic spike</td><td>Queues fill and requests time out.</td><td>Degrade by routing to the cheaper model; test engine upgrades in shadow mode first.</td></tr>
+            <tr><td>Quantization regression</td><td>Answers quietly get worse after an engine or precision change.</td><td>A 200-prompt quality regression set that blocks the release.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">What the interviewer is listening for</p>
+      <h2>Weak answer vs strong answer</h2>
+      <div class="spec-table-wrap">
+        <table class="spec-table">
+          <thead><tr><th>Topic</th><th>Weak</th><th>Strong</th></tr></thead>
+          <tbody>
+            <tr><td>Latency</td><td class="weak">"It'll respond fast."</td><td>Splits TTFT (prefill, compute) from ITL (decode, bandwidth), each with its own levers.</td></tr>
+            <tr><td>Throughput</td><td class="weak">"Batch the requests."</td><td>Continuous batching plus paged KV for 8–23×; KV waste 60–80% down to under 4%.</td></tr>
+            <tr><td>Memory</td><td class="weak">"Use a big GPU."</td><td>Parameters × bytes; FP8 or int4; about 1 MB of KV per token; GQA to shrink it.</td></tr>
+            <tr><td>Autoscaling</td><td class="weak">"Add replicas on load."</td><td>Queue depth of 3–5, never GPU memory; warm buffer for 460-second cold starts.</td></tr>
+            <tr><td>Cost</td><td class="weak">Silent.</td><td>Dollars per request; prefix caching cuts utilization from 70% to 25%; output costs 3–5× input.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section">
+      <p class="label">Follow-ups</p>
+      <h2>The questions that come next</h2>
+      <div class="columns">
+        <div>
+          <h3>"FP16 or FP8 on Hopper?"</h3>
+          <p>FP8. The answer cites roughly double the throughput at about zero quality loss, so running FP16 where FP8 works is just paying more.</p>
+          <h3 style="margin-top:22px">"The model doesn't fit on one GPU."</h3>
+          <p>Quantize first, then split the weight matrices across GPUs with tensor parallelism over NVLink.</p>
+          <h3 style="margin-top:22px">"Chat feels laggy after the first word."</h3>
+          <p>That's ITL. Shrink the KV cache (quantize, GQA, speculative decoding). Adding replicas won't help.</p>
+        </div>
+        <div>
+          <h3>"Serve 500 fine-tuned variants."</h3>
+          <p>Multi-LoRA: one base model with hot-swapped adapters of about 17 MB each, sharing the KV and prefix caches.</p>
+          <h3 style="margin-top:22px">"Long prompts are starving decode."</h3>
+          <p>Chunked prefill in roughly 512-token pieces, so decode steps can interleave. If the time per output token is the binding constraint and you have RDMA, split prefill and decode onto separate machines.</p>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>The one-sentence version</strong>
+        <p>Split TTFT from ITL, do the KV math, scale on queue depth with a warm buffer, and end with dollars per request. Do those four things and you've answered the question the interviewer was actually asking.</p>
+      </div>
+      <p class="credit">Source: the worked answer in <a href="https://github.com/landedjobs/awesome-ai-engineer-interview/blob/main/answers/llm-inference-at-scale.md">landedjobs/awesome-ai-engineer-interview</a>, MIT License, &copy; 2026 Landed. Numbers are quoted from that answer and its cited sources. The narrative, figures and animation are mine.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-note">Built for <a href="https://hackproduct.com">HackProduct</a> by Raja Ashok. Learn the flow, then learn to judge whether the machine implemented it correctly.</div>
+  </footer>
+</body>
+</html>
